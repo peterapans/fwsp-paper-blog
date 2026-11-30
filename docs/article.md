@@ -4,7 +4,17 @@
 
 **原论文**：Lin Yao, *Do We Really Need an LLM for Weight-Space Programming? A Deterministic Forward-Only Paradigm and Its Capability Boundaries*, arXiv:2611.34612v1，2026-11-25。本文根据 v1 预印本整理，尚非同行评议结论。文中的小算例为教学构造，实验数值均标出原文出处。 [arXiv 摘要](https://arxiv.org/abs/2611.34612v1) · [原文 PDF](https://arxiv.org/pdf/2611.34612v1)
 
-## 01 · 一个更根本的问题
+## 01 · 摘要速读（3 分钟）
+
+<div class="lesson"><p><strong>开场问题：</strong>神经网络的权重能否像程序一样直接修改？如果能，执行修改的人一定要是 LLM 吗？</p><p><strong>摘要的三条线索：</strong>（1）FWSP：用确定性探测、定位、算子与验证替代即兴脚本；（2）Protected FisherGate：用协方差与正交约束选择性编辑推理读出层；（3）能力边界：特征纠缠、冻结表征空间，以及与局部 LoRA 的互补。</p><p class="note">原文 p.1 摘要、p.2 Figure 1。建议课堂总时长 40 分钟：摘要 3、数学 7、背景 5、FWSP 4、算子 6、PFG 5、实验 3、边界 2、讨论 5；时间不足时略去 PFG 推导，保留实验结论和讨论。</p></div>
+
+## 02 · 数学前置：函数、算子、泛函（7 分钟）
+
+<div class="demo"><h4>先提问，再揭晓答案</h4><details><summary>Q1 · 函数、算子和泛函有什么关系？</summary><p>它们都是映射，概念并非互斥。函数是一般映射；算子强调对数学对象的变换，例如向量、矩阵、函数；泛函强调将向量空间中的元素映射为标量，例如范数、积分或固定数据下的损失。</p><p>例如 \(f(x)=x^2\)，\(T(f)=f'\)，\(F(f)=\int_0^1 f(x)\,dx\)。求导本身通常是算子，不是泛函；固定点的导数值 \(f\mapsto f'(0)\) 则是泛函。矩阵也可表示有限维线性算子。</p></details><details><summary>Q2 · 神经网络的损失函数可以看作泛函吗？</summary><p>固定输入和标签，\(\mathcal L(W)=\frac12\|Wx-y^*\|_2^2\) 将权重矩阵映射为标量，所以可以视为定义在有限维矩阵空间上的泛函。</p></details><details><summary>Q3 · 梯度下降和权重编辑能否看成算子？</summary><p>固定损失与学习率，\(T_\eta(W)=W-\eta\nabla_W\mathcal L(W)\) 是一个权重到权重的映射。直接编辑也可表示为 \(W'=\mathcal O(W;D)\)，其中 \(D\) 是诊断数据。算子不一定线性，也不一定需要反向传播。</p></details><details><summary>Q4 · 不做梯度下降，能不能直接求出权重？</summary><p>在特定结构化问题中可以。下面通过一个单样本线性网络演示，复杂非线性网络并不因此获得任意目标的闭式解。</p></details></div>
+
+<div class="demo" id="weight-demo"><h4>课堂实验 · 直接编辑一个 2×2 线性网络</h4><p>\(x=(1,2)^\top,\ W_0=\begin{bmatrix}2&1\\1&3\end{bmatrix},\ y=Wx=(4,7)^\top,\ y^*=(6,7)^\top\)。只修改第一行；第二行固定。</p><div class="demo-grid"><div><label for="weight-a">w₁₁：<output id="weight-a-val">2.0</output></label><input type="range" id="weight-a" min="0" max="6" step="0.1" value="2"><label for="weight-b">w₁₂：<output id="weight-b-val">1.0</output></label><input type="range" id="weight-b" min="0" max="4" step="0.1" value="1"></div><div><p>输出：<strong id="weight-y">(4.0, 7)</strong><br>损失：<strong id="weight-loss">2.000</strong><br>修改量范数：<strong id="weight-norm">0.000</strong></p><button id="weight-single">单权重修改</button> <button id="weight-min">最小范数解</button> <button id="weight-reset">重置</button></div></div><details><summary>展开数学解释</summary><p>满足 \(\Delta w_{11}+2\Delta w_{12}=2\) 的编辑方案有无穷多个。例如单权重编辑 \((2,0)\)，而最小欧氏范数编辑为 \((0.4,0.8)\)。一般地，对非零单样本输入 \(x\)，使 \(W'x=y^*\) 的最小 Frobenius 范数补丁为 \(\Delta W=(y^*-Wx)x^\top/(x^\top x)\)。</p><p>该例仅用于教学，不是论文实验，也不证明该补丁能够泛化至其他输入。</p></details></div>
+
+## 03 · 研究背景：一个更根本的问题（5 分钟）
 
 设训练好的神经网络为 $f_\theta$。如果网络的部分权重损坏、环境发生变化，或者模型反复输出无效思考，我们如何修复它？传统微调使用反向传播；提示词方法不改变权重；已有 WSP 研究则让 LLM 分析网络并生成权重编辑代码。
 
@@ -19,7 +29,7 @@
 
 **本文回答的是结构化编辑场景下的必要性问题，并非证明所有任务都不需要 LLM 或梯度。**（原文 §1、Figure 1）
 
-## 02 · FWSP 是怎样工作的？
+## 04 · FWSP 是怎样工作的？（4 分钟）
 
 <div class="pipeline"><div><b>01 探测</b><span>权重异常与激活统计</span></div><i>→</i><div><b>02 定位</b><span>故障层与编辑路由</span></div><i>→</i><div><b>03 编辑</b><span>O1–O4 / PFG</span></div><i>→</i><div><b>04 验证</b><span>提交或回滚</span></div></div>
 
@@ -42,7 +52,7 @@ $$
 
 FPE（Forward-Pass Equivalents）是论文的计算量代理：N 个样本的前向计为 N FPE，反向计为 2N FPE。论文另报告峰值显存和实际时间，因为闭式矩阵求解也有成本。权重折叠后无额外每 Token 运算，不等于编辑过程免费。（§3.1–3.2，Algorithm 1–2）
 
-## 03 · 四类编辑算子
+## 05 · 四类编辑算子（6 分钟）
 
 | 算子 | 解决什么 | 核心方法 |
 |---|---|---|
@@ -83,7 +93,7 @@ $$
 
 从机器学习角度，它与岭回归的关系在于：通过二次误差和 L2 正则化构成结构化优化问题，直接求解线性系统，而非逐步梯度更新。固定上游表征是其重要限制。
 
-## 04 · Protected FisherGate：本文重点
+## 06 · Protected FisherGate：本文重点（5 分钟）
 
 推理模型可能在较紧的 Token 预算内重复检查答案，导致最终答案被截断。常数式提高 `</think>` 的 logit 又可能干扰正常推理、导致闭合后重复标签。因此作者仅编辑 untied LM Head 中结束思考 token 对应的权重行，令编辑效果随隐藏状态变化。
 
@@ -123,7 +133,7 @@ $$
 
 **可选数学推导**：最大化 Fisher 商的方向可由等价的二次优化 $\min_d\frac12d^\top Ad-b^\top d$ 并施加 $Q^\top d=0$ 得到（假设 $A$ 正定、Q 满列秩且可行判别方向非零）。拉格朗日驻点条件为 $Ad-b+Q\nu=0$；代入约束求出 $\nu=(Q^\top A^{-1}Q)^{-1}Q^\top A^{-1}b$，即可得到上式。这里的受约束 Fisher 本身是经典数学，论文贡献在于将它用于解析读出层编辑与显式保护。（§3.2，Eq. 3）
 
-## 05 · 实验：作者的证据是什么？
+## 07 · 实验：作者的证据是什么？（3 分钟）
 
 ### 证据 A：不用 LLM 也能选对工具吗？
 
@@ -153,7 +163,7 @@ PFG 相较 BF-512 提升 14.6 个百分点，平均生成 token 从 837.6 降至
 
 同一补丁从 HF 迁移到 vLLM，在完整 GSM8K 1K 预算下达到 87.9%，但 MATH-500 8K 预算下 PFG 66.2%，Budget Forcing 80.2%。这表明该方法更适合受限计算场景，不代表对困难题或较大预算均占优。（Table 7）
 
-## 06 · 能力边界：什么时候不应该用 FWSP？
+## 08 · 能力边界：什么时候不应该用 FWSP？（2 分钟）
 
 **边界一：特征纠缠。** 当失败与正常特征共享子空间，删除失败方向可能同时删除正常信息。Proposition 1 的风险项涉及 $\operatorname{tr}(U^\top\Sigma^+U)$，衡量正常激活在待删除方向上的波动；它依赖论文给出的假设，并非无条件的能力保持定理。
 
@@ -168,7 +178,7 @@ $$
 
 作者进一步尝试混合方法：先用 FWSP 定位与修复，再用局部 LoRA 处理剩余问题。损坏且偏移的 DINOv2 实验中，纯 FWSP 85.33%，FWSP + 定位的单层 LoRA 88.10%，相较全层 LoRA 的可训练参数约少 10.7 倍。（Table 9c）
 
-## 07 · 创新点、局限与讨论
+## 09 · 创新点、个人科研思考与讨论（5 分钟）
 
 论文的三项贡献是确定性 FWSP 框架和自动路由、Protected FisherGate 的显式子空间保护读出编辑，以及能力和保留边界的分析。很多底层数学方法本身并不新；创新更多体现在组合、适配、验证和应用。
 
@@ -180,6 +190,8 @@ $$
 4. 如果将方法迁移至 VLA，成功/失败轨迹的相位、动作目标与闭环环境如何对齐？如何排除统计相关而非因果的假象？（此项是课堂延伸，非原文实验。）
 
 **结论**：对于可诊断、可分离、可由已有表征表达的结构化任务，纯前向确定性编辑是值得采用的工具；当目标涉及复杂表征重塑或开放式诊断时，LLM Agent 与梯度训练仍可能有价值。
+
+<div class="lesson"><h3>个人思考一 · 把 Astra 的 VLA 权重编辑脚本抽象成算法</h3><p>若 Agent 在不同失败案例中使用了相似的数学机制，是否可以把它们提炼为一个不依赖临时生成代码的编辑算子？</p><div class="pipeline"><div><b>Agent 探索</b><span>分析脚本与失败轨迹</span></div><i>→</i><div><b>数学抽象</b><span>定位、目标、更新与约束</span></div><i>→</i><div><b>确定性算子</b><span>冻结规则与超参数</span></div><i>→</i><div><b>跨模型验证</b><span>SmolVLA / π₀.₅ / 其他 VLA</span></div></div><p>可将方法写为 \(W'=\mathcal O(W;D^+,D^-)\)。研究重点不是把脚本封装为函数，而是识别可复用的数学机制，明确它适用的故障类型与边界。跨模型有效是重要证据，但不足以单独证明创新性。</p><p><strong>最低实验要求：</strong>固定编辑规则，划分诊断/验证/未见任务/保留集；按任务阶段与去噪步对齐激活；对比原模型、随机编辑（位置与范数匹配）、原 Agent 脚本、O2/O4 等相关方法及资源匹配的微调；报告成功率、能力保留、资源消耗与多种子不确定性。避免在测试结果上反复选择超参数。</p><h3>个人思考二 · LLM 的价值是否在于发现算法，而非执行算法？</h3><p>FWSP 的数学算子和路由阈值是预先设计的。对于新的失败行为，Agent 能否提出超出现有算子库的假设，再将有效规律转化为可验证、可复用的确定性算法？</p><div class="pipeline"><div><b>发现</b><span>LLM 提出假设</span></div><i>→</i><div><b>抽象</b><span>数学建模</span></div><i>→</i><div><b>执行</b><span>确定性程序</span></div><i>→</i><div><b>检验</b><span>未见任务与模型</span></div></div><p>课堂讨论：LLM 参与发现与 LLM 每次参与执行，是两个不同的科学问题。论文的 Limitations（p.16）也保留了更强 Agent 在开放式假设发现中的可能作用。</p><p class="note">以上两点是基于既有 VLA 权重编辑探索提出的研究构想，并非本文已经验证的结论；不宣称 Astra 已发现通用算法或跨模型成功。</p></div>
 
 ## 原文阅读导航
 
